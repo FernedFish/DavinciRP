@@ -302,10 +302,19 @@ class DaVinciPresence:
         except Exception as error:
             logger.debug("Error while closing Discord RPC: %s", error)
         finally:
+            '''
+            clears connection and payload and instantiates new rich presence for reconnection
+            '''
             self.connected = False
+            self.last_payload = None
+            self.rpc = Presence(CLIENT_ID)
             logger.info("Disconnected from Discord.%s", f" {reason}" if reason else "")
 
     def update(self):
+        """
+        checks if resolve is running, and stops operation if true. Updates the RPC client afterwards
+        to reflect to Discord
+        """
         resolve_running = is_resolve_running()
 
         if not resolve_running:

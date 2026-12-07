@@ -12,12 +12,30 @@ from pypresence import Presence
 DEFAULT_CLIENT_ID = "1565356399775580230"
 DEFAULT_UPDATE_INTERVAL_SECONDS = 15
 DEFAULT_SCRIPT_RETRY_SECONDS = 30
+DISCORD_TEXT_LIMIT = 128
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+def discord_text(value, fallback="Unknown"):
+    """Normalize a value for safe use in a Discord Rich Presence field."""
+    text = str(value).strip() if value is not None else ""
+    text = "".join(
+        character
+        for character in text
+        if character.isprintable() or character.isspace()
+    )
+    text = " ".join(text.split())
+    if not text:
+        text = fallback
+
+    if len(text) <= DISCORD_TEXT_LIMIT:
+        return text
+    return text[: DISCORD_TEXT_LIMIT - 3].rstrip() + "..."
 
 
 def get_positive_int_setting(name, default):
@@ -342,11 +360,13 @@ class DaVinciPresence:
             if self.last_activity_error:
                 logger.info("DaVinci Resolve scripting is accessible again.")
         self.last_activity_error = activity_error
+        project_text = discord_text(project_name, "No Project Open")
+        page_text = discord_text(page, "Editing")
         payload = {
-            "details": f"Project: {project_name}",
-            "state": f"{page} workspace",
+            "details": discord_text(f"Project: {project_text}", "Project: No Project Open"),
+            "state": discord_text(f"{page_text} workspace", "Editing workspace"),
             "large_image": "resolve_logo",
-            "large_text": "DaVinci Resolve Studio",
+            "large_text": discord_text("DaVinci Resolve Studio"),
             "start": self.session_start,
         }
 

@@ -84,10 +84,11 @@ then
 pyinstaller davinci-rp.spec
 ```
 
+---
+
 The Windows executable is created in `dist\DavinciRP.exe`. The build is
 configured for a single windowless executable and includes Windows file/version
 metadata.
----
 
 ## Author
 

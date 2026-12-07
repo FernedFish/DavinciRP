@@ -15,11 +15,24 @@ A custom Discord Rich Presence plugin using **python**
 2. Set up your development enviroment
 
     ```
-    pip install pypresence psutil
-    
+    pip install
     ```
 
-    `pypresence` is an independent lightweight library that communicates with the local Discord client
+    This installs the pinned dependency ranges for `pypresence` and `psutil`.
+    `pypresence` is an independent lightweight library that communicates with the
+    local Discord client.
+
+    Start the program with either:
+
+    ```
+    davinci-rp
+    ```
+
+    or:
+
+    ```
+    python resolve_rpc.py
+    ```
 
 3. Configure Davinci Resolve Scripting Environment
 
@@ -34,6 +47,25 @@ A custom Discord Rich Presence plugin using **python**
 
 4. Enjoy your Davinci Resolve Rich Presence!
 
+## Configuration
+
+You can override the built-in settings with environment variables. This lets you
+use your own Discord application without editing `resolve_rpc.py`.
+
+PowerShell example:
+
+```powershell
+$env:DAVINCI_RPC_CLIENT_ID = "your Discord application ID"
+$env:DAVINCI_RPC_UPDATE_INTERVAL_SECONDS = "15"
+$env:DAVINCI_RPC_SCRIPT_RETRY_SECONDS = "30"
+python resolve_rpc.py
+```
+Default ID: `1565356399775580230`
+
+`DAVINCI_RPC_CLIENT_ID` selects the Discord application. The two interval values
+must be positive integers and default to 15 and 30 seconds respectively when
+they are not set or are invalid.
+
 ## How heavy is it?
 
 15 - 45 MB of RAM Usage
@@ -43,14 +75,18 @@ A custom Discord Rich Presence plugin using **python**
 Note: if you want the script to be standalone without needing to keep a CMD or Terminal open, bundle it into an exe with PyInstaller
 
 ```
-pip install pyinstaller
+pip install -e ".[build]"
 ```
 
 then 
 
 ```
-pyinstaller --noconsole --onefile resolve_rpc.py
+pyinstaller davinci-rp.spec
 ```
+
+The Windows executable is created in `dist\DavinciRP.exe`. The build is
+configured for a single windowless executable and includes Windows file/version
+metadata.
 ---
 
 ## Author

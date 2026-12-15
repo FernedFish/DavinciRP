@@ -15,7 +15,7 @@ A custom Discord Rich Presence plugin using **python**
 2. Set up your development enviroment
 
     ```
-    pip install
+    python -m pip install .
     ```
 
     This installs the pinned dependency ranges for `pypresence` and `psutil`.
@@ -65,6 +65,27 @@ Default ID: `1565356399775580230`
 `DAVINCI_RPC_CLIENT_ID` selects the Discord application. The two interval values
 must be positive integers and default to 15 and 30 seconds respectively when
 they are not set or are invalid.
+
+### Hide project names
+
+By default, Discord shows the current project name. To keep it private, close
+any running copy of DavinciRP and start it from PowerShell with the following
+setting enabled.
+
+```powershell
+$env:DAVINCI_RPC_HIDE_PROJECT_NAME = "1"
+.\dist\DavinciRP.exe
+```
+
+For the Python version, use `python resolve_rpc.py` in the same PowerShell
+session. To enable privacy for double-click launches, add
+`DAVINCI_RPC_HIDE_PROJECT_NAME` with value `1` to your Windows user environment
+variables and restart DavinciRP from a session that has the new setting.
+
+Private mode skips the project lookup. Discord shows **Using DaVinci Resolve**
+along with the workspace and elapsed time. Set the variable to `0` or remove it
+and restart to show names again. Unrecognized values keep names hidden.
+
 
 ## How heavy is it?
 

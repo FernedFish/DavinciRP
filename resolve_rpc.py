@@ -1,8 +1,10 @@
+import errno
+import importlib
 import logging
 import os
 import sys
 import time
-import importlib
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import psutil
@@ -12,13 +14,70 @@ from pypresence import Presence
 DEFAULT_CLIENT_ID = "1565356399775580230"
 DEFAULT_UPDATE_INTERVAL_SECONDS = 15
 DEFAULT_SCRIPT_RETRY_SECONDS = 30
+PRESENCE_REFRESH_SECONDS = 60
 DISCORD_TEXT_LIMIT = 128
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
+LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 logger = logging.getLogger(__name__)
+
+
+def state_directory():
+    """Keep logs and the instance lock outside the installation directory."""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    else:
+        base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(base) / "DavinciRP"
+
+
+def acquire_instance_lock(directory):
+    """Return an open, locked file or None if another copy holds the lock."""
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = (directory / "instance.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        lock.close()
+        if error.errno in (errno.EACCES, errno.EAGAIN):
+            return None
+        raise
+    return lock
+
+
+def configure_logging(directory):
+    logger.setLevel(logging.INFO)
+    formatter = logging.Formatter(LOG_FORMAT)
+    if sys.stderr is not None:
+        console = logging.StreamHandler()
+        console.setFormatter(formatter)
+        logger.addHandler(console)
+    try:
+        log = RotatingFileHandler(
+            directory / "DavinciRP.log", maxBytes=1024 * 1024, backupCount=3,
+            encoding="utf-8",
+        )
+    except OSError as error:
+        logger.warning("Could not open the log file: %s", error)
+    else:
+        log.setFormatter(formatter)
+        logger.addHandler(log)
+
+
+def hide_project_name():
+    value = os.environ.get("DAVINCI_RPC_HIDE_PROJECT_NAME", "0").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value not in ("1", "true", "yes", "on"):
+        logger.warning("Unrecognized DAVINCI_RPC_HIDE_PROJECT_NAME. Hiding project names.")
+    return True
 
 
 def discord_text(value, fallback="Unknown"):
@@ -60,17 +119,12 @@ def get_positive_int_setting(name, default):
     return default
 
 
-CLIENT_ID = os.environ.get("DAVINCI_RPC_CLIENT_ID", DEFAULT_CLIENT_ID).strip()
-if not CLIENT_ID:
-    logger.warning("DAVINCI_RPC_CLIENT_ID is empty; using the default client ID.")
-    CLIENT_ID = DEFAULT_CLIENT_ID
-
-UPDATE_INTERVAL_SECONDS = get_positive_int_setting(
-    "DAVINCI_RPC_UPDATE_INTERVAL_SECONDS", DEFAULT_UPDATE_INTERVAL_SECONDS
-)
-SCRIPT_RETRY_SECONDS = get_positive_int_setting(
-    "DAVINCI_RPC_SCRIPT_RETRY_SECONDS", DEFAULT_SCRIPT_RETRY_SECONDS
-)
+def get_client_id():
+    client_id = os.environ.get("DAVINCI_RPC_CLIENT_ID", DEFAULT_CLIENT_ID).strip()
+    if not client_id:
+        logger.warning("DAVINCI_RPC_CLIENT_ID is empty. Using the default client ID.")
+        return DEFAULT_CLIENT_ID
+    return client_id
 
 
 def first_existing_file(candidates):
@@ -83,24 +137,26 @@ def first_existing_file(candidates):
     return None
 
 
-def running_resolve_executables():
-    """Find installed Resolve executable paths without assuming one install location."""
-    executables = []
+def resolve_processes():
+    """Yield matching Resolve processes, even if their path is inaccessible."""
+    expected = "resolve.exe" if sys.platform.startswith("win") else "resolve"
     try:
         for proc in psutil.process_iter(["exe", "name"]):
             try:
                 name = (proc.info.get("name") or "").lower()
                 executable = proc.info.get("exe")
-                if executable and (
-                    name.startswith("resolve")
-                    or Path(executable).name.lower() == "resolve.exe"
+                if name == expected and (
+                    not executable or Path(executable).name.lower() == expected
                 ):
-                    executables.append(Path(executable))
+                    yield proc
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
-    except psutil.Error:
-        pass
-    return executables
+    except psutil.Error as error:
+        logger.debug("Unable to inspect process list: %s", error)
+
+
+def running_resolve_executables():
+    return [Path(proc.info["exe"]) for proc in resolve_processes() if proc.info.get("exe")]
 
 
 def discover_resolve_paths():
@@ -171,19 +227,21 @@ def discover_resolve_paths():
 
 dvr_script = None
 dvr_script_error = None
-dvr_script_last_attempt = 0
+dvr_script_retry_at = 0
 
 
 def load_resolve_script(force=False):
     """Load or retry DaVinciResolveScript with discovered and overridden paths."""
-    global dvr_script, dvr_script_error, dvr_script_last_attempt
+    global dvr_script, dvr_script_error, dvr_script_retry_at
 
     now = time.monotonic()
     if dvr_script is not None:
         return dvr_script, None
-    if not force and now - dvr_script_last_attempt < SCRIPT_RETRY_SECONDS:
+    if not force and now < dvr_script_retry_at:
         return None, dvr_script_error
-    dvr_script_last_attempt = now
+    dvr_script_retry_at = now + get_positive_int_setting(
+        "DAVINCI_RPC_SCRIPT_RETRY_SECONDS", DEFAULT_SCRIPT_RETRY_SECONDS
+    )
 
     library, modules = discover_resolve_paths()
 
@@ -223,10 +281,10 @@ def load_resolve_script(force=False):
             f"Could not load DaVinciResolveScript from {modules}: "
             f"{type(error).__name__}: {error}"
         )
-        logger.warning(dvr_script_error)
         return None, dvr_script_error
 
-def get_resolve_activity():
+
+def get_resolve_activity(hide_name=False):
     """Return the current project name and Resolve page, if available."""
     script_module, module_error = load_resolve_script()
     if script_module is None:
@@ -245,7 +303,7 @@ def get_resolve_activity():
             )
 
         project_name = "No Project Open"
-        project_manager = resolve.GetProjectManager()
+        project_manager = None if hide_name else resolve.GetProjectManager()
         if project_manager:
             current_project = project_manager.GetCurrentProject()
             if current_project:
@@ -264,47 +322,28 @@ def get_resolve_activity():
 
 def is_resolve_running():
     """Return whether a DaVinci Resolve process is active."""
-    if sys.platform.startswith("win"):
-        process_name = "resolve.exe"
-    elif sys.platform == "darwin":
-        process_name = "resolve"
-    else:
-        process_name = "resolve"
+    return next(resolve_processes(), None) is not None
 
-    try:
-        for proc in psutil.process_iter(["name", "exe"]):
-            try:
-                name = (proc.info.get("name") or "").lower()
-                executable = proc.info.get("exe")
-                executable_name = (
-                    Path(executable).name.lower() if executable else None
-                )
-                if name == process_name and (
-                    executable_name is None or executable_name == process_name
-                ):
-                    return True
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-    except psutil.Error as error:
-        logger.debug("Unable to inspect process list: %s", error)
-    return False
 
 class DaVinciPresence:
     def __init__(self):
-        self.rpc = Presence(CLIENT_ID)
-        self.connected = False
+        self.rpc = None
+        self.client_id = get_client_id()
+        self.hide_name = hide_project_name()
         self.resolve_was_running = False
         self.session_start = None
         self.last_payload = None
+        self.last_sent_at = 0.0
         self.last_activity_error = None
 
     def connect(self):
-        if self.connected:
+        if self.rpc is not None:
             return True
 
         try:
-            self.rpc.connect()
-            self.connected = True
+            rpc = Presence(self.client_id)
+            rpc.connect()
+            self.rpc = rpc
             logger.info("Connected to Discord.")
             return True
         except Exception as error:
@@ -312,7 +351,7 @@ class DaVinciPresence:
             return False
 
     def disconnect(self, reason=""):
-        if not self.connected:
+        if self.rpc is None:
             return
 
         try:
@@ -320,19 +359,12 @@ class DaVinciPresence:
         except Exception as error:
             logger.debug("Error while closing Discord RPC: %s", error)
         finally:
-            '''
-            clears connection and payload and instantiates new rich presence for reconnection
-            '''
-            self.connected = False
+            self.rpc = None
             self.last_payload = None
-            self.rpc = Presence(CLIENT_ID)
             logger.info("Disconnected from Discord.%s", f" {reason}" if reason else "")
 
     def update(self):
-        """
-        checks if resolve is running, and stops operation if true. Updates the RPC client afterwards
-        to reflect to Discord
-        """
+        """Publish changes and periodically refresh the Discord connection."""
         resolve_running = is_resolve_running()
 
         if not resolve_running:
@@ -353,29 +385,37 @@ class DaVinciPresence:
         if not self.connect():
             return
 
-        project_name, page, activity_error = get_resolve_activity()
+        project_name, page, activity_error = get_resolve_activity(self.hide_name)
         if activity_error and activity_error != self.last_activity_error:
             logger.warning(activity_error)
         elif not activity_error:
             if self.last_activity_error:
                 logger.info("DaVinci Resolve scripting is accessible again.")
         self.last_activity_error = activity_error
-        project_text = discord_text(project_name, "No Project Open")
+        details = "Using DaVinci Resolve"
+        if not self.hide_name:
+            project_text = discord_text(project_name, "No Project Open")
+            details = discord_text(f"Project: {project_text}")
         page_text = discord_text(page, "Editing")
         payload = {
-            "details": discord_text(f"Project: {project_text}", "Project: No Project Open"),
+            "details": details,
             "state": discord_text(f"{page_text} workspace", "Editing workspace"),
             "large_image": "resolve_logo",
             "large_text": discord_text("DaVinci Resolve Studio"),
             "start": self.session_start,
         }
 
-        if payload == self.last_payload:
+        # A restarted Discord client can drop the connection without notifying us.
+        if (
+            payload == self.last_payload
+            and time.monotonic() - self.last_sent_at < PRESENCE_REFRESH_SECONDS
+        ):
             return
 
         try:
             self.rpc.update(**payload)
             self.last_payload = payload
+            self.last_sent_at = time.monotonic()
         except Exception as error:
             logger.error("Discord presence update failed: %s", error)
             self.disconnect("Presence connection reset.")
@@ -384,8 +424,11 @@ class DaVinciPresence:
         self.disconnect("Application stopped.")
 
 
-def main():
+def run():
     logger.info("Starting DaVinci Resolve Discord Rich Presence.")
+    interval = get_positive_int_setting(
+        "DAVINCI_RPC_UPDATE_INTERVAL_SECONDS", DEFAULT_UPDATE_INTERVAL_SECONDS
+    )
     _, script_error = load_resolve_script(force=True)
     if script_error:
         logger.warning(script_error)
@@ -394,11 +437,26 @@ def main():
     try:
         while True:
             presence.update()
-            time.sleep(UPDATE_INTERVAL_SECONDS)
+            time.sleep(interval)
     except KeyboardInterrupt:
         logger.info("Stopping Rich Presence.")
     finally:
         presence.close()
+
+
+def main():
+    directory = state_directory()
+    lock = acquire_instance_lock(directory)
+    if lock is None:
+        return
+    # The OS releases the lock on close, including after an unexpected exit.
+    with lock:
+        configure_logging(directory)
+        try:
+            run()
+        except Exception:
+            logger.exception("DavinciRP stopped unexpectedly.")
+            raise
 
 
 if __name__ == "__main__":

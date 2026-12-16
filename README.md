@@ -91,25 +91,38 @@ and restart to show names again. Unrecognized values keep names hidden.
 
 15 - 45 MB of RAM Usage
 
----
+## Build the Windows executable
 
-Note: if you want the script to be standalone without needing to keep a CMD or Terminal open, bundle it into an exe with PyInstaller
+Open PowerShell in the project folder containing `davinci-rp.spec`.
 
+### First-time setup
+
+Use Python 3.9 or newer to create a virtual environment and install the app
+dependencies and PyInstaller. If you already have a `.venv` folder, skip the
+first command.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[build]"
 ```
-pip install -e ".[build]"
+
+### Build or rebuild after code changes
+
+Close any running copy of DavinciRP so Windows can replace the executable.
+Run this command for the first build and whenever you change the code.
+
+```powershell
+.\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm davinci-rp.spec
 ```
 
-then 
+PyInstaller creates a single file at `dist\DavinciRP.exe`. The spec includes
+the Windows version and author information. Double-click the executable to run
+DavinciRP in the background without a console window.
 
-```
-pyinstaller davinci-rp.spec
-```
-
----
-
-The Windows executable is created in `dist\DavinciRP.exe`. The build is
-configured for a single windowless executable and includes Windows file/version
-metadata.
+You can share just `DavinciRP.exe`. It bundles Python and the required Python
+packages. Users still need the Discord desktop app and DaVinci Resolve installed.
+Enable local scripting in Resolve as described in [Initial steps](#initial-steps)
+to show project and workspace details.
 
 ## Author
 
